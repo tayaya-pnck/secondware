@@ -1,47 +1,89 @@
-export const processPayment = async (orderData) => {
-  console.log('Processing payment for:', orderData)
-  
-  return new Promise((resolve) => {
-    const modal = document.createElement('div')
-    modal.className = 'payment-modal-overlay'
-    modal.innerHTML = `
-      <div class="payment-modal">
-        <h3>Pembayaran</h3>
-        <p class="payment-amount">${formatRupiah(orderData.amount)}</p>
-        <p class="payment-order-id">Order: ${orderData.orderId}</p>
-        <div class="payment-buttons">
-          <button class="pay-success">Bayar Sekarang</button>
-          <button class="pay-cancel">Batal</button>
-        </div>
-      </div>
-    `
-    document.body.appendChild(modal)
-    
-    const style = document.createElement('style')
-    style.textContent = `
-      .payment-modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 9999; }
-      .payment-modal { background: white; padding: 32px; border-radius: 16px; text-align: center; max-width: 400px; }
-      .payment-modal h3 { color: #2D2D2D; margin-bottom: 16px; }
-      .payment-amount { font-size: 28px; font-weight: 700; color: #6B8E6B; margin-bottom: 8px; }
-      .payment-order-id { color: #666; font-size: 14px; margin-bottom: 24px; }
-      .payment-buttons { display: flex; gap: 12px; justify-content: center; }
-      .pay-success { background: #6B8E6B; color: white; border: none; padding: 12px 24px; border-radius: 8px; cursor: pointer; font-weight: 600; }
-      .pay-cancel { background: #eee; color: #666; border: none; padding: 12px 24px; border-radius: 8px; cursor: pointer; font-weight: 600; }
-    `
-    document.head.appendChild(style)
-    
-    modal.querySelector('.pay-success').onclick = () => {
-      document.body.removeChild(modal)
-      resolve({ status: 'success', transaction_id: 'TEST-' + Date.now() })
-    }
-    
-    modal.querySelector('.pay-cancel').onclick = () => {
-      document.body.removeChild(modal)
-      resolve({ status: 'cancel' })
-    }
+/**
+ * midtrans.js — Real Midtrans Snap integration (Sandbox Mode)
+ *
+ * Flow:
+ * 1. Call getSnapToken() → hits Vite proxy → Midtrans API (signed with server key)
+ * 2. Call openSnapPayment(token, callbacks) → window.snap.pay() opens the real Snap popup
+ *
+ * For production: replace proxy with Supabase Edge Function URL
+ */
+
+const MIDTRANS_API_URL = '/api/create-midtrans-token'
+
+/**
+ * Request a Snap token from Midtrans via the backend proxy.
+ * The server key is attached by the Vite proxy (dev) or Edge Function (prod).
+ */
+export const getSnapToken = async ({ orderId, grossAmount, customerDetails, itemDetails }) => {
+  const response = await fetch(MIDTRANS_API_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      transaction_details: {
+        order_id: orderId,
+        gross_amount: grossAmount,
+      },
+      customer_details: customerDetails,
+      item_details: itemDetails,
+    }),
+  })
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}))
+    throw new Error(err?.error_messages?.[0] || `Midtrans error: ${response.status}`)
+  }
+
+  const data = await response.json()
+
+  if (!data.token) {
+    throw new Error('Snap token not received from Midtrans')
+  }
+
+  return data.token
+}
+
+/**
+ * Open the Midtrans Snap payment popup.
+ *
+ * @param {string} snapToken - Token from getSnapToken()
+ * @param {object} callbacks
+ * @param {function} callbacks.onSuccess  - Called when payment is confirmed
+ * @param {function} callbacks.onPending  - Called when awaiting payment (bank transfer, etc.)
+ * @param {function} callbacks.onError    - Called when payment fails
+ * @param {function} callbacks.onClose    - Called when user closes popup without paying
+ */
+export const openSnapPayment = (snapToken, { onSuccess, onPending, onError, onClose }) => {
+  if (!window.snap) {
+    throw new Error(
+      'Midtrans Snap.js not loaded. Check that the <script> tag is present in index.html.'
+    )
+  }
+
+  window.snap.pay(snapToken, {
+    onSuccess: (result) => {
+      console.log('[Midtrans] Payment success:', result)
+      onSuccess?.(result)
+    },
+    onPending: (result) => {
+      console.log('[Midtrans] Payment pending:', result)
+      onPending?.(result)
+    },
+    onError: (result) => {
+      console.error('[Midtrans] Payment error:', result)
+      onError?.(result)
+    },
+    onClose: () => {
+      console.log('[Midtrans] Snap popup closed by user')
+      onClose?.()
+    },
   })
 }
 
+/**
+ * Utility: Format a number as Indonesian Rupiah
+ */
 export const formatRupiah = (amount) => {
   return new Intl.NumberFormat('id-ID', {
     style: 'currency',
